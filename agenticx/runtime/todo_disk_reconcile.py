@@ -7,7 +7,7 @@ Author: Damon Li
 from __future__ import annotations
 
 import re
-from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any, Optional
 
 from agenticx.runtime.stall_policy import TodoParseResult, latest_todo_from_messages
@@ -19,7 +19,8 @@ _WROTE_PATH_RE = re.compile(
 )
 _EXIT_OK_RE = re.compile(r"exit\s*(?:code\s*)?[:=]?\s*0\b", re.IGNORECASE)
 _FILENAME_HINT_RE = re.compile(
-    r"([A-Za-z0-9_./-]+\.(?:md|txt|py|json|yaml|yml|sh|ts|tsx|js|jsx))",
+    r"((?:[A-Za-z]:)?[A-Za-z0-9_./-]+\.(?:md|txt|py|json|yaml|yml|sh|tsx|ts|jsx|js))"
+    r"(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])",
     re.IGNORECASE,
 )
 
@@ -45,26 +46,33 @@ def collect_disk_write_paths(messages: list[dict[str, Any]]) -> set[str]:
 
 def _filename_hints(text: str) -> list[str]:
     hints: list[str] = []
-    for match in _FILENAME_HINT_RE.finditer(str(text or "")):
+    normalized = str(text or "").replace("\\", "/")
+    for match in _FILENAME_HINT_RE.finditer(normalized):
         token = match.group(1).strip()
         if token and token not in hints:
             hints.append(token)
-    bare = Path(str(text or "").strip()).name
-    if bare and bare not in hints and "." in bare:
-        hints.append(bare)
+    # Do not add a basename fallback for an explicitly recognized path.
+    # A write to archive/report.md cannot satisfy docs/report.md.
+    if not hints:
+        bare = PurePosixPath(normalized.strip()).name
+        if bare and "." in bare:
+            hints.append(bare)
     return hints
 
 
 def in_progress_item_has_disk_evidence(content: str, paths: set[str]) -> bool:
     if not paths:
         return False
-    normalized_paths = {p.replace("\\", "/") for p in paths}
+    normalized_paths = {
+        PurePosixPath(p.replace("\\", "/")).as_posix() for p in paths
+    }
     for hint in _filename_hints(content):
-        hint_norm = hint.replace("\\", "/")
+        hint_norm = PurePosixPath(hint).as_posix()
+        absolute = hint_norm.startswith("/") or bool(re.match(r"^[A-Za-z]:/", hint_norm))
         for path in normalized_paths:
-            if hint_norm in path or path.endswith(hint_norm):
+            if path == hint_norm:
                 return True
-            if Path(path).name == Path(hint_norm).name:
+            if not absolute and path.endswith("/" + hint_norm):
                 return True
     return False
 
